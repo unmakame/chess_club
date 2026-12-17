@@ -98,7 +98,7 @@ private fun OnlineScreen(tab: Tab, api: ClubApi, savedGame: JsonObject?, saveGam
         busy = true; message = ""
         scope.launch {
             try { action() } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { message = e.localizedMessage ?: "Нет связи с клубом." }
+            catch (e: Exception) { message = e.message ?: "Нет связи с клубом." }
             finally { busy = false }
         }
     }
