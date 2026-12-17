@@ -129,21 +129,24 @@ function Game({restart, csrf, member}) {
 
   useEffect(() => {
     active.current = true;
-    const connection = connectEngine();
-    engine.current = connection;
-    connection.ready().then(() => {
+    let connection;
+    async function start() {
+      connection = connectEngine();
+      engine.current = connection;
+      await connection.ready();
       if (!active.current) return;
       busy.current = false;
       setReady(true);
       setThinking(false);
-    }).catch(err => {
+    }
+    start().catch(() => {
       if (!active.current) return;
-      setError(err.message);
+      setError("Stockfish не запустился. Попробуйте начать новую партию.");
       setThinking(false);
     });
     return () => {
       active.current = false;
-      connection.close();
+      connection?.close();
     };
   },[]);
 

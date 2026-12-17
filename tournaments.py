@@ -31,7 +31,11 @@ def install(app, screen):
         with connect() as db:
             db.row_factory = dict_row
             rows = db.execute("""
-                SELECT t.id,t.title,t.started_at,count(p.visitor_id) AS players
+                SELECT t.id,t.title,t.started_at,count(p.visitor_id) AS players,
+                    CASE WHEN t.started_at IS NULL THEN 'open'
+                         WHEN EXISTS (SELECT 1 FROM tournament_game g
+                                      WHERE g.tournament_id=t.id AND g.result IS NULL) THEN 'playing'
+                         ELSE 'finished' END AS status
                 FROM tournament t LEFT JOIN tournament_player p ON p.tournament_id=t.id
                 GROUP BY t.id ORDER BY t.id DESC
             """).fetchall()
@@ -75,7 +79,7 @@ def install(app, screen):
 
     @app.post("/tournaments/<int:tournament_id>/<action>")
     def tournament_action(tournament_id, action):
-        if action not in ("join", "start", "result"):
+        if action not in ("join", "withdraw", "start", "result"):
             abort(404)
         member = session.get("member")
         if not member:
@@ -87,11 +91,15 @@ def install(app, screen):
             if not event:
                 abort(404)
             organizer, started = event
-            if action != "join" and organizer != member:
+            if action in ("start", "result") and organizer != member:
                 abort(403)
-            if action in ("join", "start"):
+            if action in ("join", "withdraw", "start"):
                 if started:
                     abort(409)
+                if action == "withdraw":
+                    db.execute("DELETE FROM tournament_player WHERE tournament_id=%s AND visitor_id=%s",
+                               (tournament_id, member))
+                    return redirect(url_for("tournament", tournament_id=tournament_id), 303)
                 players = [row[0] for row in db.execute(
                     "SELECT visitor_id FROM tournament_player WHERE tournament_id=%s ORDER BY visitor_id",
                     (tournament_id,),

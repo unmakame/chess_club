@@ -50,6 +50,10 @@ function Hall() {
   const [filter,setFilter]=useState("all");
   const state=t=>!t.active?"off":t.busy?"busy":"free";
   const names={free:"Свободен",busy:"Занят",off:"Обслуживание"};
+  function showTables(next) {
+    setFilter(filter===next ? "all" : next);
+    document.getElementById("table-map").scrollIntoView({block:"start"});
+  }
   return <><div className="headline hall-hero"><ChessWave/><ClubBoard scholars/><div className="hall-copy"><p className="over">{new Date(data.now).toLocaleDateString("ru-RU",{timeZone:"Europe/Moscow"})}　/　10:00 — 22:00</p><h1 className="hall-title" aria-label="Хотите играть как Магнус?">
       {"Хотите играть как Магнус?".split(" ").map((word,index) => <React.Fragment key={word}>
         {index>0 && " "}<span className="hall-word" aria-hidden="true">{Array.from(word,(letter,i) =>
@@ -57,8 +61,8 @@ function Hall() {
       </React.Fragment>)}
     </h1><div className="hall-actions"><a className="btn" href="/reserve">Забронировать стол</a>
       <div className="training-prompt">Не умеете?<br/><a className="training-link" href="/coaches#lesson">Мы научим — тренировки →</a></div></div></div><ClubBoard/></div>
-    <div className="metrics">{Object.entries({free:"Свободно сейчас",busy:"Занято сейчас",off:"На обслуживании"}).map(([k,title])=><div key={k}><span><i className={k}/>{title}</span><strong>{tables.filter(t=>state(t)===k).length}</strong></div>)}</div>
-    <section><div className="sectionhead"><h2>Карта столов</h2><select aria-label="Состояние стола" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">Все столы · {tables.length}</option>{Object.entries(names).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></div>
+    <div className="metrics">{Object.entries({free:"Свободно сейчас",busy:"Занято сейчас",off:"На обслуживании"}).map(([k,title])=><button key={k} type="button" aria-pressed={filter===k} aria-controls="table-map" onClick={()=>showTables(k)}><span><i className={k}/>{title}</span><strong>{tables.filter(t=>state(t)===k).length}</strong></button>)}</div>
+    <section id="table-map"><div className="sectionhead"><h2>Карта столов</h2><select aria-label="Состояние стола" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">Все столы · {tables.length}</option>{Object.entries(names).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></div>
     <div className="floor plan-floor">{tables.filter(t=>filter==="all"||state(t)===filter).map((t,index)=><div className="slot" key={t.id} data-theme={["forest","walnut","ocean","slate","plum","sand"][(t.id-1)%6]} style={{"--order":index}}>
         <a className={"tile "+(!t.active?"disabled":t.busy?"occupied":"")} href={"/tables/"+t.id}>
           <span className="table-model" aria-hidden="true"><i/></span><b>{t.code}</b><small>{names[state(t)]}</small>
@@ -68,19 +72,29 @@ function Hall() {
     <section><div className="sectionhead"><h2>Ближайшие брони</h2><a href="/bookings">Все брони →</a></div>{upcoming.length ? <><p className="booking-mood">Вперёд в бой!</p><Grid rows={upcoming} fields={scheduleFields} bookingIds/></> : <p className="booking-mood"><img src="/static/queen-cursor.svg" alt=""/>Скучаю без партии…</p>}</section></>;
 }
 function Reserve() {
-  const {available,visitors,tariffs}=data;
+  const {available,visitors,tariffs,selected_table,minutes,discount,interval_error}=data;
   const [search,setSearch]=useState("");
+  const [tariffId,setTariffId]=useState(tariffs[0]?.id);
+  const tariff=tariffs.find(item=>item.id===tariffId);
+  const subtotal=tariff ? Math.round(tariff.hourly_kopecks*minutes/60) : 0;
+  const total=discount ? Math.max(1,Math.round(subtotal*(100-discount)/100)) : subtotal;
+  const preferredAvailable=available.some(table=>table.id===selected_table);
+  const duration=[Math.floor(minutes/60)+" ч",minutes%60 ? minutes%60+" мин" : ""].filter(Boolean).join(" ");
   const candidates=visitors.filter(v=>(v.name+" "+v.email).toLowerCase().includes(search.toLowerCase()));
   return <><h1>Новая бронь</h1><section><h2>Интервал игры</h2><form className="row"><label>Дата<input required type="date" name="day" defaultValue={data.day}/></label>
-    {["start","end"].map((k,i)=><label key={k}>{i?"Окончание":"Начало"}<input required type="time" name={k} step="1800" defaultValue={data[k]}/></label>)}
-    {query.has("t") && <input type="hidden" name="t" value={query.get("t")}/>}<button>Найти столы</button></form><small>По Москве. Минимум один час, шаг 30 минут.</small></section>
-    <section><h2>Свободные столы · {data.start} — {data.end}</h2>{!available.length ? <p>На этот интервал свободных столов нет.</p> : !visitors.length || !tariffs.length ? <p>Добавьте посетителя и тариф в справочники.</p> :
+    {["start","end"].map((k,i)=><label key={k}>{i?"Окончание":"Начало"}<input required type="time" name={k} min="10:00" max="22:00" step="1800" defaultValue={data[k]}/></label>)}
+    {selected_table!=null && <input type="hidden" name="t" value={selected_table}/>}<button>Найти столы</button></form>{interval_error ? <p className="reservation-error" role="alert">{interval_error}</p> : <small>По Москве. Минимум один час, шаг 30 минут.</small>}</section>
+    {!interval_error && <section><h2>Свободные столы · {data.start} — {data.end}</h2>{!available.length ? <p>На этот интервал свободных столов нет.</p> : !visitors.length || !tariffs.length ? <p>Добавьте посетителя и тариф в справочники.</p> :
     <Form className="stack" command="hold" fields={{starts:data.s,ends:data.e,request_key:data.key}}>
-      <label>Стол<select name="table_id" defaultValue={query.get("t")||available[0].id}>{available.map(t=><option key={t.id} value={t.id}>{t.code}</option>)}</select></label>
-      <label>Поиск посетителя<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Имя или почта"/></label><label>Посетитель<select required name="visitor_id">{candidates.map(v=><option key={v.id} value={v.id}>{v.name} {v.email ? " · "+v.email : ""}</option>)}</select></label>
-      <label>Тариф<select name="tariff_id">{tariffs.map(t=><option key={t.id} value={t.id}>{t.name} · {money(t.hourly_kopecks)}/час</option>)}</select></label>
-      {data.discount>0 && <p>Скидка за серию задач: <strong>{data.discount}%</strong></p>}
-      <button disabled={!candidates.length}>Удержать стол на 10 минут</button></Form>}</section></>;
+      {selected_table!=null && !preferredAvailable && <p className="reservation-notice">Выбранный стол недоступен на этот интервал. Можно выбрать другой.</p>}
+      <label>Стол<select required name="table_id" defaultValue={preferredAvailable ? selected_table : selected_table==null ? available[0].id : ""}><option value="" disabled>Выберите стол</option>{available.map(t=><option key={t.id} value={t.id}>{t.code}</option>)}</select></label>
+      {data.member ? <p>Посетитель · <strong>{data.member.name}</strong></p> : <><label>Поиск посетителя<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Имя или почта"/></label><label>Посетитель<select required name="visitor_id">{candidates.map(v=><option key={v.id} value={v.id}>{v.name} {v.email ? " · "+v.email : ""}</option>)}</select></label></>}
+      <label>Тариф<select name="tariff_id" value={tariffId} onChange={event=>setTariffId(Number(event.target.value))}>{tariffs.map(t=><option key={t.id} value={t.id}>{t.name} · {money(t.hourly_kopecks)}/час</option>)}</select></label>
+      <output className="reservation-total" aria-live="polite">
+        <span>Стоимость за {duration}{discount>0 && <small>Скидка за серию задач · {discount}%</small>}</span>
+        <strong>{money(total)}</strong>
+      </output>
+      <button disabled={!candidates.length}>Удержать стол на 10 минут</button></Form>}</section>}</>;
 }
 function Bookings() {
   return <><div className="headline"><h1>Брони</h1>{reserveLink}</div><section><form className="row"><label>Состояние<select name="status" defaultValue={data.status}><option value="">Все состояния</option>{Object.entries(statuses).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><button>Показать</button></form><Grid rows={data.rows.slice(0,20)} fields={scheduleFields} bookingIds/><Pager next={data.rows.length>20}/></section></>;
@@ -134,6 +148,14 @@ function Profile() {
       <small>Знак вопроса обозначает предварительный рейтинг.</small>
       <Form action="/login/lichess"><button>Обновить через Lichess</button></Form></>}
       <Form action="/profile/logout"><button>Выйти из профиля</button></Form>
+      <details>
+        <summary>Удалить аккаунт</summary>
+        <p>Будут удалены данные входа и история тренировок. Связанные записи о бронях и турнирах сохранятся без имени и почты.</p>
+        <Form action="/account/delete">
+          <label>Для подтверждения введите «удалить»<input name="confirmation" required autoComplete="off"/></label>
+          <button>Удалить аккаунт</button>
+        </Form>
+      </details>
     </> : <>
       <Form action="/account/login">
         <label>Почта<input type="email" name="email" autoComplete="username" required/></label>

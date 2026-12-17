@@ -14,22 +14,30 @@ kotlin {
             isStatic = true
         }
     }
-
     sourceSets {
         commonMain.dependencies {
             implementation(compose.foundation)
             implementation(compose.material3)
             implementation(compose.ui)
+            implementation("io.ktor:ktor-client-core:3.2.3")
+            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
         }
         androidMain.dependencies {
             implementation("androidx.activity:activity-compose:1.10.1")
+            implementation("io.ktor:ktor-client-okhttp:3.2.3")
+        }
+        iosMain.dependencies {
+            implementation("io.ktor:ktor-client-darwin:3.2.3")
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
         }
     }
 }
 
 android {
     namespace = "com.unmakame.bbchess"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.unmakame.bbchess"
         minSdk = 24
@@ -40,6 +48,7 @@ android {
     sourceSets["main"].apply {
         manifest.srcFile("src/androidMain/AndroidManifest.xml")
         res.srcDirs("src/androidMain/res")
+        assets.srcDirs("../content")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

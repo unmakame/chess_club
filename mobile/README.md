@@ -1,6 +1,6 @@
 # bbchess для iPhone и Android
 
-Мобильный клиент на Kotlin Multiplatform и Compose Multiplatform. Вкладки и экран настроек общие для обеих платформ. iOS использует WKWebView, Android — системный WebView. Короткая точка входа iOS написана на Swift и запускает экран из Kotlin.
+Мобильный клиент на Kotlin Multiplatform и Compose Multiplatform. Android и iOS используют общие нативные экраны зала, бронирования, задач, игры со Stockfish и профиля. Онлайн-экраны работают через JSON API клуба. Точка входа на Swift запускает Kotlin-интерфейс на iOS.
 
 Сайт, сервер Flask и PostgreSQL остаются в корне репозитория. Мобильный клиент подключается к тому же серверу. В настройках укажите HTTPS-адрес bbchess без пути. Адрес можно изменить кнопкой «Сервер».
 
@@ -19,7 +19,7 @@ open bbchess.xcodeproj
 
 ## Android
 
-На Windows с JDK 17 и установленным Android SDK 35 откройте каталог mobile в Android Studio. Выберите модуль app и устройство или эмулятор. Чтобы собрать отладочный APK из PowerShell:
+На Windows с JDK 17 и установленным Android SDK 36 откройте каталог mobile в Android Studio. Выберите модуль app и устройство или эмулятор. Чтобы собрать отладочный APK из PowerShell:
 
 ```powershell
 .\gradlew.bat :app:assembleDebug
@@ -29,4 +29,4 @@ APK появится в app/build/outputs/apk/debug/.
 
 ## Предпросмотр
 
-Браузерная рамка телефона показывает адаптивный сайт. Работу приложения с WebKit и Android WebView проверяют в симуляторах или на устройствах.
+Браузерная рамка телефона показывает адаптивный сайт. Нативные экраны проверяют в симуляторах или на устройствах.

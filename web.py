@@ -1,7 +1,8 @@
 import io
 import os
+import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ from db import connect
 from account_login import install as install_accounts
 from lichess_login import install as install_lichess
 from training import install as install_training
+from mobile_game import install as install_mobile, mobile_payload, mobile_request
 from tournaments import install as install_tournaments
 
 app = Flask(__name__)
@@ -38,9 +40,14 @@ def screen(name, title, **props):
     payload = dict(screen=name, title=title, csrf=session.setdefault("token", secrets.token_urlsafe(24)),
                    key=str(uuid4()), statuses=STATUS, reports=REPORT_NAMES, labels=LABELS,
                    messages=get_flashed_messages(with_categories=True), **props)
+    if mobile_request():
+        data = mobile_payload(name, payload)
+        if data is not None:
+            return data
     return render_template("app.html", title=title, payload=payload)
 
 
+install_mobile(app)
 install_lichess(app, screen)
 install_accounts(app, screen)
 install_training(app, screen)
@@ -49,8 +56,17 @@ install_tournaments(app, screen)
 
 @app.before_request
 def protect():
-    if request.method=="POST" and not secrets.compare_digest(session.get("token","!"),request.form.get("csrf","")):
+    if request.method=="POST" and not secrets.compare_digest(
+        session.get("token","!").encode(), request.form.get("csrf","").encode()
+    ):
         abort(403)
+    member=session.get("member")
+    if member and request.endpoint not in (None,"static"):
+        with connect() as db:
+            if not db.execute("SELECT 1 FROM visitor WHERE id=%s AND erased_at IS NULL",(member,)).fetchone():
+                session.clear()
+                if request.method=="POST":
+                    abort(403)
 
 
 def call(conn, command, **values):
@@ -62,29 +78,53 @@ def hall():
     with connect() as db:
         db.row_factory=dict_row
         tables=db.execute("""SELECT t.id,t.code,t.active,
-            EXISTS(SELECT FROM booking b WHERE b.table_id=t.id AND b.status IN ('CONFIRMED','IN_USE','HOLD')
+            EXISTS(SELECT FROM booking b WHERE b.table_id=t.id
+            AND (b.status IN ('CONFIRMED','IN_USE') OR (b.status='HOLD' AND b.hold_until>now()))
             AND now()>=b.starts AND now()<b.ends) AS busy FROM chess_table t ORDER BY code""").fetchall()
-        upcoming=db.execute("""SELECT * FROM schedule WHERE ends>now() AND status IN ('CONFIRMED','IN_USE','HOLD')
-            ORDER BY starts,id LIMIT 6""").fetchall()
+        upcoming=db.execute("""SELECT s.* FROM schedule s JOIN booking b USING (id)
+            WHERE s.ends>now() AND (s.status IN ('CONFIRMED','IN_USE') OR (s.status='HOLD' AND b.hold_until>now()))
+            ORDER BY s.starts,s.id LIMIT 6""").fetchall()
     return screen("hall","Игровой зал", tables=tables, upcoming=upcoming, now=datetime.now(MSK),
                   member=bool(session.get("member")))
 
 
 @app.get("/reserve")
 def reserve():
-    today=datetime.now(MSK).date()
-    day=request.args.get("day",str(today+timedelta(days=1)))
+    now=datetime.now(MSK)
+    day=request.args.get("day",str(now.date()+timedelta(days=1)))
     start=request.args.get("start","12:00")
     end=request.args.get("end","13:00")
-    s,e=(day+"T"+t+":00+03:00" for t in (start,end))
+    selected_table=request.args.get("t",type=int)
+    error=None
+    minutes=0
+    s=e=None
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}",day) or not all(
+            re.fullmatch(r"\d{2}:\d{2}",value) for value in (start,end)
+        ):
+            raise ValueError
+        booking_day=date.fromisoformat(day)
+        opens,closes=(time.fromisoformat(value) for value in (start,end))
+        s=datetime.combine(booking_day,opens,MSK)
+        e=datetime.combine(booking_day,closes,MSK)
+        if not now<s<=now+timedelta(days=90):
+            error="Выберите будущее время в пределах 90 дней."
+        elif opens.minute%30 or closes.minute%30 or opens<time(10) or closes>time(22) or e-s<timedelta(hours=1):
+            error="Выберите интервал от 10:00 до 22:00, минимум один час, с шагом 30 минут."
+        else:
+            minutes=int((e-s).total_seconds()//60)
+    except ValueError:
+        error="Укажите дату и время в полях формы."
     with connect() as db:
         db.row_factory=dict_row
-        available=call(db,"available",starts=s,ends=e).fetchall()
-        visitors=db.execute("SELECT id,name,email FROM visitor ORDER BY name,id").fetchall()
+        available=call(db,"available",starts=s,ends=e).fetchall() if not error else []
+        visitors=db.execute("SELECT id,name,email FROM visitor WHERE erased_at IS NULL ORDER BY name,id").fetchall()
         tariffs=db.execute("SELECT * FROM tariff ORDER BY name").fetchall()
         member = next((v for v in visitors if v["id"]==session.get("member")),None)
         discount = min(15,2*db.execute("SELECT training_streak(%s) AS days",(member["id"],)).fetchone()["days"]) if member else 0
-    return screen("reserve","Новая бронь", day=day, start=start, end=end, s=s, e=e, available=available,
+    return screen("reserve","Новая бронь", day=day, start=start, end=end, s=s.isoformat() if s else None,
+                  e=e.isoformat() if e else None, available=available, minutes=minutes,
+                  selected_table=selected_table, interval_error=error,
                   visitors=[member] if member else visitors, tariffs=tariffs, member=member, discount=discount)
 
 
@@ -158,7 +198,7 @@ def coaches():
     with connect() as db:
         db.row_factory = dict_row
         roster = db.execute("SELECT * FROM coach ORDER BY hourly_kopecks").fetchall()
-        visitors = db.execute("SELECT id,name FROM visitor ORDER BY name,id").fetchall()
+        visitors = db.execute("SELECT id,name FROM visitor WHERE erased_at IS NULL ORDER BY name,id").fetchall()
         lessons = db.execute("""SELECT c.name AS coach,v.name AS visitor,l.starts,l.price
                                 FROM coaching_lesson l JOIN coach c ON c.slug=l.coach_slug
                                 JOIN visitor v ON v.id=l.visitor_id
@@ -225,6 +265,8 @@ def table(t):
 
 @app.post("/action/<cmd>")
 def action(cmd):
+    if cmd == 'hold' and mobile_request() and not session.get('member'):
+        return dict(error='Войдите в профиль, чтобы забронировать стол.'), 401
     f=request.form
     target=url_for("hall")
     try:
@@ -238,7 +280,13 @@ def action(cmd):
             elif cmd in COMMANDS and cmd!="expire":
                 values={field.rstrip("?"):f.get(field.rstrip("?")) or None for field in COMMANDS[cmd][1]}
                 if cmd=="hold":
-                    target=url_for("reserve")
+                    target=url_for("reserve",t=values["table_id"])
+                    try:
+                        starts,ends=(datetime.fromisoformat(values[key]).astimezone(MSK) for key in ("starts","ends"))
+                        target=url_for("reserve",t=values["table_id"],day=starts.date(),
+                                       start=starts.strftime("%H:%M"),end=ends.strftime("%H:%M"))
+                    except (ValueError, TypeError, OverflowError):
+                        pass
                 elif f.get("booking_id"):
                     target=url_for("booking",b=int(f["booking_id"]))
                 elif cmd in ("refresh","refund"):

@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import timedelta
 from uuid import uuid4
 from urllib.parse import urlparse
 
@@ -10,6 +11,64 @@ from tournaments import make_schedule
 
 
 class WebChecks(checks.ClubChecks):
+    def test_account_deletion_anonymizes_linked_records_and_revokes_old_session(self):
+        client = app.test_client()
+        stale = app.test_client()
+        client.get("/profile")
+        with client.session_transaction() as current:
+            csrf = current["token"]
+        email = f"{uuid4().hex}@example.test"
+        self.assertEqual(client.post("/account/register",data={
+            "csrf":csrf,"name":"Участник теста","email":email,"password":"Test-password-2026!",
+        }).status_code,303)
+        client.get("/profile")
+        with client.session_transaction() as current:
+            csrf,member = current["token"],current["member"]
+        stale.set_cookie("session",client.get_cookie("session").value)
+        analysis = {"csrf":csrf,"game_id":str(uuid4()),"losses":"40 100"}
+        self.assertEqual(client.post("/training/game-analysis",data=analysis).status_code,200)
+        later = timedelta(days=7)
+        with connect(True) as db:
+            booking = db.execute("SELECT hold(%s,24,1,%s,%s,%s)",
+                                 (member,self.start+later,self.end+later,uuid4())).fetchone()[0]
+        self.assertEqual(client.post("/account/delete",data={"csrf":csrf,"confirmation":"нет"}).status_code,303)
+        with client.session_transaction() as current:
+            self.assertEqual(current["member"],member)
+        self.assertEqual(client.post("/account/delete",data={"csrf":csrf,"confirmation":"удалить"}).status_code,303)
+        self.assertIsNone(self.scalar("SELECT email FROM visitor WHERE id=%s",(member,)))
+        self.assertEqual(self.scalar("SELECT name FROM visitor WHERE id=%s",(member,)),"Удалённый аккаунт")
+        self.assertEqual(self.scalar("SELECT count(*) FROM club_account WHERE visitor_id=%s",(member,)),0)
+        self.assertEqual(self.scalar("SELECT count(*) FROM training_game_analysis WHERE visitor_id=%s",(member,)),0)
+        self.assertEqual(self.scalar("SELECT visitor_id FROM booking WHERE id=%s",(booking,)),member)
+        self.assertEqual(stale.post("/training/game-analysis",data=analysis).status_code,403)
+
+    def test_reservation_interval_and_expired_hold(self):
+        client = app.test_client()
+
+        def reservation(**query):
+            response = client.get("/reserve",query_string={"day":self.start.date(),**query})
+            self.assertEqual(response.status_code,200)
+            return json.loads(re.search(r'id="page-data">(.*?)</script>',response.get_data(as_text=True),re.S)[1])
+
+        for query in ({"day":"not-a-date"},{"start":"12:05"},{"end":"12:30"},{"start":"22:00"}):
+            self.assertTrue(reservation(**query)["interval_error"])
+        with connect(True) as db:
+            hold = db.execute("SELECT hold(1,23,1,%s,%s,%s)",(self.start,self.end,uuid4())).fetchone()[0]
+        self.assertNotIn(23,[table["id"] for table in reservation()["available"]])
+        with connect(True) as db:
+            db.execute("UPDATE booking SET hold_until=now()-interval '1 second' WHERE id=%s",(hold,))
+        result = reservation(t=23,end="13:30")
+        self.assertIn(23,[table["id"] for table in result["available"]])
+        self.assertEqual((result["selected_table"],result["minutes"]),(23,90))
+        self.assertEqual(client.post("/action/hold",data={"csrf":"неверно"}).status_code,403)
+        response = client.post("/action/hold",data={
+            "csrf":result["csrf"],"starts":result["s"],"ends":result["e"],"request_key":result["key"],
+            "visitor_id":"1","table_id":"23","tariff_id":"0",
+        })
+        self.assertEqual(response.status_code,303)
+        self.assertIn("end=13:30",response.location.replace("%3A",":"))
+        self.assertIn("t=23",response.location)
+
     def test_training_attempts_and_personal_recommendations(self):
         client = app.test_client()
         fields = {"csrf":"training-test"}
@@ -73,6 +132,10 @@ class WebChecks(checks.ClubChecks):
         created = post("/tournaments", title="Кубок клуба")
         self.assertEqual(created.status_code,303)
         base = created.location
+        sign_in(4)
+        self.assertEqual(post(base+"/join").status_code,303)
+        self.assertEqual(post(base+"/withdraw").status_code,303)
+        self.assertEqual(post(base+"/withdraw").status_code,303)
         for member in (1, 2, 2, 3):
             sign_in(member)
             self.assertEqual(post(base+"/join").status_code,303)
@@ -81,6 +144,7 @@ class WebChecks(checks.ClubChecks):
         self.assertEqual(post(base+"/start").status_code,303)
         self.assertEqual(post(base+"/start").status_code,409)
         self.assertEqual(post(base+"/join").status_code,409)
+        self.assertEqual(post(base+"/withdraw").status_code,409)
         event_id = int(base.rsplit("/",1)[-1])
         games = self.db.execute("""
             SELECT round,white_id,black_id FROM tournament_game WHERE tournament_id=%s
@@ -96,6 +160,8 @@ class WebChecks(checks.ClubChecks):
         """, (event_id,)).fetchall()
         self.assertEqual(points, [(1,2,1),(2,0.5,2),(3,0.5,2)])
         self.assertEqual(client.get(base).status_code,200)
+        listing = client.get("/tournaments").get_data(as_text=True)
+        self.assertIn('"status": "finished"', listing)
 
     def test_daily_training_discount(self):
         from unittest.mock import patch

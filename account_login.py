@@ -2,7 +2,7 @@ import re
 import secrets
 
 import psycopg
-from flask import flash, redirect, request, session
+from flask import abort, flash, redirect, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from db import connect
@@ -18,6 +18,20 @@ def start_session(member):
 
 
 def install(app, screen):
+    @app.post("/account/delete")
+    def delete_account():
+        member = session.get("member")
+        if not member:
+            abort(403)
+        if request.form.get("confirmation","").strip().casefold() != "удалить":
+            flash("Чтобы подтвердить удаление, введите слово «удалить».", "error")
+            return redirect("/profile", 303)
+        with connect() as db:
+            erased = db.execute("SELECT erase_account(%s)", (member,)).fetchone()[0]
+        session.clear()
+        flash("Аккаунт удалён." if erased else "Аккаунт уже недоступен.")
+        return redirect("/profile", 303)
+
     @app.post("/account/register")
     def register():
         name = request.form.get("name", "").strip()

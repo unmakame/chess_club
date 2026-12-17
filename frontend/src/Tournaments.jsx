@@ -1,4 +1,6 @@
-import React from "react";
+import React, {useState} from "react";
+
+const eventStates = {open:"Открыта запись",playing:"Идёт турнир",finished:"Завершён"};
 
 function TournamentForm({csrf, action, children}) {
   return <form method="post" action={action} className="row tournament-form">
@@ -8,6 +10,8 @@ function TournamentForm({csrf, action, children}) {
 }
 
 function TournamentList({data}) {
+  const [filter,setFilter] = useState("");
+  const tournaments = data.tournaments.filter(event=>!filter || event.status===filter);
   return <>
     <h1>Турниры</h1>
     <p>Круговой формат. Каждый участник играет одну партию с каждым соперником.</p>
@@ -19,11 +23,16 @@ function TournamentList({data}) {
       </TournamentForm>
     </section> : <p><a href="/profile">Войдите в профиль</a>, чтобы создать турнир или записаться.</p>}
     <section>
-      <h2>Турниры клуба</h2>
-      {data.tournaments.length ? <ul className="tournament-list">{data.tournaments.map(event=><li key={event.id}>
+      <div className="sectionhead"><h2>Турниры клуба</h2>
+        <select aria-label="Состояние турнира" value={filter} onChange={event=>setFilter(event.target.value)}>
+          <option value="">Все турниры</option>
+          {Object.entries(eventStates).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+        </select>
+      </div>
+      {tournaments.length ? <ul className="tournament-list">{tournaments.map(event=><li key={event.id}>
         <a href={"/tournaments/"+event.id}>{event.title}</a>
-        <small>{event.players} / 32 · {event.started_at ? "Турнир начался" : "Открыта запись"}</small>
-      </li>)}</ul> : <p>Турниров пока нет.</p>}
+        <small>{event.players} / 32 · {eventStates[event.status]}</small>
+      </li>)}</ul> : <p>{filter ? "Турниров с таким состоянием нет." : "Турниров пока нет."}</p>}
     </section>
   </>;
 }
@@ -57,13 +66,16 @@ export default function Tournaments({data}) {
     if (!rounds.has(game.round)) rounds.set(game.round, []);
     rounds.get(game.round).push(game);
   }
-  const finished = games.length > 0 && games.every(game => game.result);
+  const played = games.filter(game=>game.result).length;
+  const finished = games.length > 0 && played===games.length;
   return <>
     <a href="/tournaments">← Все турниры</a>
     <h1>{event.title}</h1>
     <p>{finished ? "Турнир завершён" : event.started_at ? "Турнир идёт" : "Регистрация открыта"} · {players.length} / 32 участников</p>
     {event.started_at ? null : <>
-      {joined ? <p>Вы записаны.</p> : signed_in ?
+      {joined ? <TournamentForm csrf={csrf} action={base+"/withdraw"}>
+        <span>Вы записаны.</span><button>Снять заявку</button>
+      </TournamentForm> : signed_in ?
         <TournamentForm csrf={csrf} action={base+"/join"}><button>Записаться</button></TournamentForm> :
         <p><a href="/profile">Войдите в профиль</a>, чтобы записаться.</p>}
       {organizer && <TournamentForm csrf={csrf} action={base+"/start"}>
@@ -71,7 +83,8 @@ export default function Tournaments({data}) {
         <small>{players.length<2 ? "Нужно хотя бы два участника." : "После старта запись закроется."}</small>
       </TournamentForm>}
     </>}
-    <section><h2>{event.started_at ? "Таблица результатов" : "Участники"}</h2>
+    <section><div className="sectionhead"><h2>{event.started_at ? "Таблица результатов" : "Участники"}</h2>
+      {games.length>0 && <small>Сыграно {played} из {games.length}</small>}</div>
       {players.length ? <div className="scroll"><table>
         <thead><tr>{event.started_at && <th>Место</th>}<th>Игрок</th>
           {event.started_at && <><th>Партий</th><th>Побед</th><th>Очки</th></>}</tr></thead>

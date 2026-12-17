@@ -100,7 +100,8 @@ def execute(conn, a):
             AND e-s>=interval '1 hour' AND mod(extract(epoch FROM s),1800)=0 AND mod(extract(epoch FROM e),1800)=0
             AND s::date=e::date AND s::time>=time '10:00' AND e::time<=time '22:00'
             AND NOT EXISTS(SELECT FROM closed_day WHERE day=s::date)
-            AND NOT EXISTS(SELECT FROM booking b WHERE b.table_id=t.id AND b.status IN ('HOLD','CONFIRMED','IN_USE')
+            AND NOT EXISTS(SELECT FROM booking b WHERE b.table_id=t.id
+            AND (b.status IN ('CONFIRMED','IN_USE') OR (b.status='HOLD' AND b.hold_until>now()))
             AND b.starts<e AND b.ends>s) ORDER BY t.code""", (a.starts,a.ends))
     if cmd in ("report", "list"):
         if a.page<1 or not 1<=a.limit<=200:
