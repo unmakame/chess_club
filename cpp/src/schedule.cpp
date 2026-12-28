@@ -48,7 +48,7 @@ std::vector<Game> circle(const Tournament &event) {
 // Prefer a fresh opponent only when the remaining field still has a full matching.
 bool pairable(std::span<const PlayerId> field, const std::set<Pair> &met) {
     using Graph = boost::adjacency_list<boost::vecS, boost::vecS, boost::undirectedS>;
-    if (field.empty())
+    if (field.empty() || met.empty())
         return true;
     Graph graph(field.size());
     for (size_t i = 0; i < field.size(); ++i)
@@ -62,7 +62,7 @@ bool pairable(std::span<const PlayerId> field, const std::set<Pair> &met) {
 } // namespace
 
 std::vector<Game> schedule(const Tournament &event) {
-    auto stats = statistics(event);
+    const auto stats = statistics(event);
     if (event.format == Format::single || event.format == Format::double_round) {
         if (!event.history.empty())
             throw std::invalid_argument("Circle schedule requires empty history");
@@ -119,26 +119,42 @@ std::vector<Game> schedule(const Tournament &event) {
         games.push_back({round, bye, 0, Result::white});
         std::erase(field, bye);
     }
+    struct Candidate {
+        PlayerId id;
+        std::tuple<bool, double, int> priority;
+    };
+    std::vector<Candidate> candidates;
+    candidates.reserve(field.size());
     while (!field.empty()) {
         auto a = field.front();
-        field.erase(field.begin());
-        std::ranges::stable_sort(field, {}, [&](PlayerId b) {
-            return std::tuple(met.contains(key(a, b)), std::abs(stats[a].points - stats[b].points),
-                              -std::abs(stats[a].balance - stats[b].balance));
-        });
+        const auto &player = stats.at(a);
+        candidates.clear();
+        for (auto id : std::span(field).subspan(1)) {
+            const auto &opponent = stats.at(id);
+            candidates.push_back({id, {met.contains(key(a, id)), std::abs(player.points - opponent.points),
+                                       -std::abs(player.balance - opponent.balance)}});
+        }
+        // Keep this order for the next pair as well, including ties.
+        std::ranges::stable_sort(candidates, {}, &Candidate::priority);
+        field.clear();
+        for (const auto &candidate : candidates)
+            field.push_back(candidate.id);
+
         auto b = field.front();
-        for (auto candidate : field) {
-            if (met.contains(key(a, candidate)))
-                break;
-            auto rest = field;
-            std::erase(rest, candidate);
-            if (pairable(rest, met)) {
-                b = candidate;
-                break;
+        if (!met.empty() && field.size() > 1) {
+            for (const auto &candidate : candidates) {
+                if (std::get<0>(candidate.priority))
+                    break;
+                auto rest = field;
+                std::erase(rest, candidate.id);
+                if (pairable(rest, met)) {
+                    b = candidate.id;
+                    break;
+                }
             }
         }
         std::erase(field, b);
-        if (stats[a].balance > stats[b].balance)
+        if (player.balance > stats.at(b).balance)
             std::swap(a, b);
         games.push_back({round, a, b});
     }
