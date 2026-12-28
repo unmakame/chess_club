@@ -3,6 +3,7 @@
 #include <bit>
 #include <cmath>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <boost/graph/adjacency_list.hpp>
