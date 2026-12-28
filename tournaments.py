@@ -13,7 +13,14 @@ binary_name = "round_robin.exe" if os.name == "nt" else "round_robin"
 default_binary = Path(__file__).resolve().parent / "bin" / binary_name
 
 
-def make_schedule(players):
+FORMATS = ("single", "double", "swiss", "knockout")
+
+
+def make_schedule(players, format="single", history=()):
+    if format != "single" or not os.getenv("TOURNAMENT_ENGINE"):
+        import bbchess_engine
+        return bbchess_engine.schedule(players, format, history)
+
     data = " ".join(map(str, [len(players), *players]))
     process = subprocess.run(
         [os.getenv("TOURNAMENT_ENGINE", str(default_binary))],
@@ -25,13 +32,37 @@ def make_schedule(players):
     return games
 
 
+def save_round(db, tournament_id, games):
+    for number, white, black in games:
+        if black:
+            db.execute("""
+                INSERT INTO tournament_game(tournament_id,round,white_id,black_id)
+                VALUES (%s,%s,%s,%s)
+            """, (tournament_id, number, white, black))
+        else:
+            db.execute("INSERT INTO tournament_bye VALUES (%s,%s,%s)", (tournament_id, number, white))
+
+
+def advance_round(db, tournament_id, format):
+    history = db.execute("""
+        SELECT round,white_id,black_id,result FROM tournament_game WHERE tournament_id=%s
+        UNION ALL SELECT round,visitor_id,0,'1-0' FROM tournament_bye WHERE tournament_id=%s
+        ORDER BY 1,2
+    """, (tournament_id, tournament_id)).fetchall()
+    if all(row[3] for row in history):
+        players = [row[0] for row in db.execute(
+            "SELECT visitor_id FROM tournament_player WHERE tournament_id=%s ORDER BY visitor_id",
+            (tournament_id,))]
+        save_round(db, tournament_id, make_schedule(players, format, history))
+
+
 def install(app, screen):
     @app.get("/tournaments")
     def tournaments():
         with connect() as db:
             db.row_factory = dict_row
             rows = db.execute("""
-                SELECT t.id,t.title,t.started_at,count(p.visitor_id) AS players,
+                SELECT t.id,t.title,t.format,t.started_at,count(p.visitor_id) AS players,
                     CASE WHEN t.started_at IS NULL THEN 'open'
                          WHEN EXISTS (SELECT 1 FROM tournament_game g
                                       WHERE g.tournament_id=t.id AND g.result IS NULL) THEN 'playing'
@@ -47,12 +78,15 @@ def install(app, screen):
         if not member:
             abort(403)
         title = request.form.get("title", "").strip()
+        format = request.form.get("format", "single")
+        if format not in FORMATS:
+            abort(400)
         if not 3 <= len(title) <= 100:
             flash("Введите название от 3 до 100 символов.", "error")
             return redirect(url_for("tournaments"), 303)
         with connect() as db:
             tournament_id = db.execute(
-                "INSERT INTO tournament(title,organizer_id) VALUES (%s,%s) RETURNING id", (title, member),
+                "INSERT INTO tournament(title,organizer_id,format) VALUES (%s,%s,%s) RETURNING id", (title, member, format),
             ).fetchone()[0]
         return redirect(url_for("tournament", tournament_id=tournament_id), 303)
 
@@ -73,7 +107,11 @@ def install(app, screen):
                 JOIN visitor w ON w.id=g.white_id JOIN visitor b ON b.id=g.black_id
                 WHERE g.tournament_id=%s ORDER BY g.round,g.white_id,g.black_id
             """, (tournament_id,)).fetchall()
-        return screen("tournament", event["title"], event=event, players=players, games=games,
+            byes = db.execute("""
+                SELECT round,name FROM tournament_bye JOIN visitor ON id=visitor_id
+                WHERE tournament_id=%s ORDER BY round
+            """, (tournament_id,)).fetchall()
+        return screen("tournament", event["title"], event=event, players=players, games=games, byes=byes,
                       organizer=member == event["organizer_id"], signed_in=bool(member),
                       joined=any(player["visitor_id"] == member for player in players))
 
@@ -86,11 +124,11 @@ def install(app, screen):
             abort(403)
         with connect() as db:
             event = db.execute(
-                "SELECT organizer_id,started_at FROM tournament WHERE id=%s FOR UPDATE", (tournament_id,),
+                "SELECT organizer_id,started_at,format FROM tournament WHERE id=%s FOR UPDATE", (tournament_id,),
             ).fetchone()
             if not event:
                 abort(404)
-            organizer, started = event
+            organizer, started, format = event
             if action in ("start", "result") and organizer != member:
                 abort(403)
             if action in ("join", "withdraw", "start"):
@@ -114,16 +152,12 @@ def install(app, screen):
                     flash("Нужно хотя бы два участника.", "error")
                 else:
                     try:
-                        games = make_schedule(players)
-                    except (OSError, subprocess.SubprocessError, ValueError):
+                        games = make_schedule(players, format)
+                    except (ImportError, OSError, subprocess.SubprocessError, ValueError):
                         app.logger.exception("Tournament scheduling failed")
                         flash("Не удалось составить расписание. Проверьте сборку модуля C++.", "error")
                     else:
-                        with db.cursor() as cursor:
-                            cursor.executemany("""
-                                INSERT INTO tournament_game(tournament_id,round,white_id,black_id)
-                                VALUES (%s,%s,%s,%s)
-                            """, [(tournament_id, *game) for game in games])
+                        save_round(db, tournament_id, games)
                         db.execute("UPDATE tournament SET started_at=now() WHERE id=%s", (tournament_id,))
             else:
                 result = request.form.get("result")
@@ -133,9 +167,18 @@ def install(app, screen):
                     ids = tuple(int(request.form[key]) for key in ("round", "white_id", "black_id"))
                 except (KeyError, ValueError):
                     abort(400)
+                progressive = format in ("swiss", "knockout")
+                if format == "knockout" and result == "1/2-1/2":
+                    abort(400)
+                if progressive and db.execute(
+                    "SELECT max(round) FROM tournament_game WHERE tournament_id=%s", (tournament_id,),
+                ).fetchone()[0] != ids[0]:
+                    abort(409)
                 if db.execute("""
                     UPDATE tournament_game SET result=%s
                     WHERE tournament_id=%s AND round=%s AND white_id=%s AND black_id=%s
                 """, (result, tournament_id, *ids)).rowcount != 1:
                     abort(404)
+                if progressive:
+                    advance_round(db, tournament_id, format)
         return redirect(url_for("tournament", tournament_id=tournament_id), 303)

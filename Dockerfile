@@ -6,10 +6,13 @@ RUN pnpm install --frozen-lockfile
 COPY frontend/src ./src
 RUN pnpm run build
 
-FROM gcc:14 AS tournament
+FROM python:3.12-slim AS tournament
+RUN apt-get update && apt-get install -y --no-install-recommends cmake make g++ libboost-dev && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir pybind11==2.13.6
 WORKDIR /build
-COPY cpp/round_robin.cpp .
-RUN g++ -std=c++17 -O2 -Wall -Wextra -static -o round_robin round_robin.cpp
+COPY CMakeLists.txt .
+COPY cpp ./cpp
+RUN cmake -S . -B out -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" && cmake --build out -j2
 
 FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends stockfish && rm -rf /var/lib/apt/lists/*
@@ -19,5 +22,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 COPY --from=frontend /club/static/bbchess.js ./static/bbchess.js
-COPY --from=tournament /build/round_robin ./bin/round_robin
+COPY --from=tournament /build/out/round_robin ./bin/round_robin
+COPY --from=tournament /build/out/bbchess_engine*.so ./
 CMD ["python","club.py","--help"]

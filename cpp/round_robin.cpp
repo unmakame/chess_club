@@ -1,33 +1,23 @@
-#include <algorithm>
-#include <cstdint>
+#include "tournament.hpp"
 #include <iostream>
-#include <unordered_set>
-#include <vector>
+#include <stdexcept>
 
 int main() {
     int count;
-    if (!(std::cin >> count) || count < 2 || count > 32) return 1;
-
-    std::vector<std::int64_t> seats;
-    std::unordered_set<std::int64_t> players;
+    if (!(std::cin >> count) || count < 2 || count > 32)
+        return 1;
+    bbchess::Tournament event{bbchess::Format::single, {}, {}};
     for (int i = 0; i < count; ++i) {
-        std::int64_t player;
-        if (!(std::cin >> player) || player <= 0 || !players.insert(player).second) {
+        bbchess::PlayerId id;
+        if (!(std::cin >> id))
             return 1;
-        }
-        seats.push_back(player);
+        event.players.push_back(id);
     }
-    if (count % 2 != 0) seats.push_back(0);
-
-    const auto rounds = seats.size() - 1;
-    for (std::size_t round = 0; round < rounds; ++round) {
-        for (std::size_t pair = 0; pair < seats.size() / 2; ++pair) {
-            auto white = seats[pair];
-            auto black = seats[rounds - pair];
-            if (white == 0 || black == 0) continue;
-            if ((pair == 0 ? round : pair) % 2 != 0) std::swap(white, black);
-            std::cout << round + 1 << ' ' << white << ' ' << black << '\n';
-        }
-        std::rotate(seats.begin() + 1, seats.end() - 1, seats.end());
+    try {
+        for (const auto &g : schedule(event))
+            std::cout << g.round << ' ' << g.white << ' ' << g.black << '\n';
+    } catch (const std::invalid_argument &) {
+        return 1;
     }
+    return 0;
 }

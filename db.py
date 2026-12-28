@@ -38,6 +38,7 @@ def migrate():
         conn.execute("GRANT INSERT ON club_account,daily_puzzle,daily_puzzle_solve TO club_app")
         conn.execute("GRANT SELECT ON tournament,tournament_player,tournament_game,tournament_standings TO club_app")
         conn.execute("GRANT INSERT ON tournament,tournament_player,tournament_game TO club_app")
+        conn.execute("GRANT SELECT, INSERT ON tournament_bye TO club_app")
         conn.execute("GRANT DELETE ON tournament_player TO club_app")
         conn.execute("GRANT UPDATE (started_at) ON tournament TO club_app")
         conn.execute("GRANT UPDATE (result) ON tournament_game TO club_app")
