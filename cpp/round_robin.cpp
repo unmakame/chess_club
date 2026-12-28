@@ -19,4 +19,5 @@ int main() {
     } catch (const std::invalid_argument &) {
         return 1;
     }
+    return 0;
 }
