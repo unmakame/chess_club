@@ -163,6 +163,39 @@ class WebChecks(checks.ClubChecks):
         listing = client.get("/tournaments").get_data(as_text=True)
         self.assertIn('"status": "finished"', listing)
 
+    def test_progressive_formats(self):
+        client = app.test_client()
+        for fmt in ("swiss", "knockout", "double"):
+            with self.subTest(format=fmt):
+                with client.session_transaction() as state:
+                    state.update(member=1, token="format-test")
+                def post(path, **fields):
+                    return client.post(path, data={"csrf": "format-test", **fields})
+                base = post("/tournaments", title="Тест формата", format=fmt).location
+                for member in (3, 2, 1):
+                    with client.session_transaction() as state:
+                        state["member"] = member
+                    post(base+"/join")
+                post(base+"/start")
+                event_id = int(base.rsplit("/", 1)[1])
+                def pending():
+                    return self.db.execute("""
+                        SELECT round, white_id, black_id FROM tournament_game
+                        WHERE tournament_id=%s AND result IS NULL ORDER BY round
+                    """, (event_id,)).fetchall()
+                expected = 6 if fmt == "double" else 2
+                for index in range(expected):
+                    r, w, b = pending()[0]
+                    fields = dict(round=r, white_id=w, black_id=b, result="1-0")
+                    self.assertEqual(post(base+"/result", **fields).status_code, 303)
+                    if index == 0 and fmt != "double":
+                        self.assertEqual(post(base+"/result", **fields).status_code, 409)
+                self.assertEqual(pending(), [])
+                self.assertEqual(client.get(base).status_code, 200)
+                if fmt == "swiss":
+                    points = self.scalar("SELECT sum(points) FROM tournament_standings WHERE tournament_id=%s", (event_id,))
+                    self.assertEqual(points, 4)
+
     def test_daily_training_discount(self):
         from unittest.mock import patch
 
